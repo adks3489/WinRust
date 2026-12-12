@@ -1694,19 +1694,23 @@ unsafe fn repaint_bar() {
 }
 
 /// Moves the just opened panel next to another monitor's bar (`bar`, screen coordinates).
-pub(crate) fn move_to_bar(k: Kind, bar: RECT, top: bool) {
+pub(crate) fn move_to_bar(k: Kind, bar: RECT, side: i18n::style::Side) {
     if !is_open(k) {
         return;
     }
     let (w, h) = (sc(size(k).0), sc(size(k).1));
-    let x = if k == Kind::Start { (bar.left + bar.right - w) / 2 } else { bar.right - w - sc(8) };
-    let y = if top { bar.bottom + sc(8) } else { bar.top - sc(8) - h };
+    let (x, y) = match side {
+        i18n::style::Side::Left => (bar.right + sc(8), if k == Kind::Start { (bar.top + bar.bottom - h) / 2 } else { bar.bottom - h - sc(8) }),
+        i18n::style::Side::Right => (bar.left - sc(8) - w, if k == Kind::Start { (bar.top + bar.bottom - h) / 2 } else { bar.bottom - h - sc(8) }),
+        i18n::style::Side::Top => (if k == Kind::Start { (bar.left + bar.right - w) / 2 } else { bar.right - w - sc(8) }, bar.bottom + sc(8)),
+        i18n::style::Side::Bottom => (if k == Kind::Start { (bar.left + bar.right - w) / 2 } else { bar.right - w - sc(8) }, bar.top - sc(8) - h),
+    };
     // a shorter monitor than the main one: keep the top (Start's search field) on it, the bar may cover the bottom (#474)
     let mut mi: MONITORINFO = unsafe { zeroed() };
     mi.cbSize = size_of::<MONITORINFO>() as u32;
     let y = if unsafe { GetMonitorInfoW(MonitorFromRect(&bar, MONITOR_DEFAULTTONEAREST), &mut mi) } != 0 { y.max(mi.rcMonitor.top + sc(8)) } else { y };
     FIN.set((x, y));
-    FIN_TOP.set(top);
+    FIN_TOP.set(side == i18n::style::Side::Top);
     unsafe { SetWindowPos(FH.get(), null_mut(), x, y + sc(14), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
 }
 

@@ -52,18 +52,32 @@ pub unsafe fn others() -> Vec<[i32; 4]> {
     v
 }
 
+fn eff_side() -> i18n::style::Side {
+    if at_top() { i18n::style::Side::Top } else { i18n::style::side() }
+}
+
 fn height() -> i32 {
-    if vert() { sc(BAR_H) } else { bar_h() }
+    bar_h()
 }
 
 /// The bar's rectangle on a monitor.
-fn bar_rect(m: [i32; 4], h: i32, top: bool) -> [i32; 4] {
-    if top { [m[0], m[1], m[2], m[1] + h] } else { [m[0], m[3] - h, m[2], m[3]] }
+fn bar_rect(m: [i32; 4], sz: i32, side: i18n::style::Side) -> [i32; 4] {
+    match side {
+        i18n::style::Side::Top => [m[0], m[1], m[2], m[1] + sz],
+        i18n::style::Side::Bottom => [m[0], m[3] - sz, m[2], m[3]],
+        i18n::style::Side::Left => [m[0], m[1], m[0] + sz, m[3]],
+        i18n::style::Side::Right => [m[2] - sz, m[1], m[2], m[3]],
+    }
 }
 
 /// What stays for maximized windows when the bar takes `strip` pixels.
-fn work(m: [i32; 4], strip: i32, top: bool) -> [i32; 4] {
-    if top { [m[0], m[1] + strip, m[2], m[3]] } else { [m[0], m[1], m[2], m[3] - strip] }
+fn work(m: [i32; 4], strip: i32, side: i18n::style::Side) -> [i32; 4] {
+    match side {
+        i18n::style::Side::Top => [m[0], m[1] + strip, m[2], m[3]],
+        i18n::style::Side::Bottom => [m[0], m[1], m[2], m[3] - strip],
+        i18n::style::Side::Left => [m[0] + strip, m[1], m[2], m[3]],
+        i18n::style::Side::Right => [m[0], m[1], m[2] - strip, m[3]],
+    }
 }
 
 /// Creates, moves or removes the bars to match the monitors and settings. Called whenever the main bar is placed.
@@ -77,11 +91,12 @@ pub(crate) unsafe fn sync() {
         let made = want.iter().map(|&m| (CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED, class.as_ptr(), null(), WS_POPUP, m[0], m[1], 1, 1, null_mut(), null_mut(), hi, null()), m)).collect();
         BARS.set(made);
     }
+    let side = eff_side();
     for (w, m) in bars() {
         apply_opacity(w);
-        let b = bar_rect(m, height(), at_top());
+        let b = bar_rect(m, height(), side);
         SetWindowPos(w, HWND_TOPMOST, b[0], b[1], b[2] - b[0], b[3] - b[1], SWP_NOACTIVATE);
-        set_work_area(rect(work(m, if i18n::style::autohide() { 0 } else { height() }, at_top())));
+        set_work_area(rect(work(m, if i18n::style::autohide() { 0 } else { height() }, side)));
         InvalidateRect(w, null(), 0);
     }
     update(BAR.load(Relaxed) as HWND);
@@ -96,11 +111,16 @@ pub(crate) unsafe fn update(main: HWND) {
     let covered = fullscreen_monitors(main);
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
+    let side = eff_side();
     for (w, m) in list {
         let shown = IsWindowVisible(w) != 0;
-        let b = bar_rect(m, height(), at_top());
-        let edge = if at_top() { pt.y <= m[1] } else { pt.y >= m[3] - 1 };
-        let over = pt.x >= b[0] && pt.x < b[2] && (edge || (shown && pt.y >= b[1] && pt.y < b[3]));
+        let b = bar_rect(m, height(), side);
+        let over = match side {
+            i18n::style::Side::Left => pt.y >= b[1] && pt.y < b[3] && (pt.x <= m[0] || (shown && pt.x >= b[0] && pt.x < b[2])),
+            i18n::style::Side::Right => pt.y >= b[1] && pt.y < b[3] && (pt.x >= m[2] - 1 || (shown && pt.x >= b[0] && pt.x < b[2])),
+            i18n::style::Side::Top => pt.x >= b[0] && pt.x < b[2] && (pt.y <= m[1] || (shown && pt.y >= b[1] && pt.y < b[3])),
+            i18n::style::Side::Bottom => pt.x >= b[0] && pt.x < b[2] && (pt.y >= m[3] - 1 || (shown && pt.y >= b[1] && pt.y < b[3])),
+        };
         let hides = match i18n::style::autohide_mode() {
             i18n::style::AutoHide::Always => true,
             i18n::style::AutoHide::Smart => front_covers(w, b),
@@ -191,16 +211,26 @@ fn icons(hwnd: HWND) -> Vec<usize> {
     TAPPS.with_borrow(|t| (0..t.len()).filter(|&i| !t[i].hidden && keys.contains(&t[i].key)).collect())
 }
 
-/// Left edge of tray cell `k` (the chevron is the leftmost, k = 0) on a bar `width` wide with `n` icons.
-fn tray_x(width: i32, n: usize, k: usize) -> i32 {
-    width - clock_w() - (n as i32 + 1 - k as i32) * sc(TRAY_W)
+fn clock_len() -> i32 {
+    if vert() { sc(44) } else { clock_w() }
+}
+
+/// Start edge along the bar's main axis of tray cell `k` (the chevron is k = 0) on a bar `len` long with `n` icons.
+fn tray_pos(len: i32, n: usize, k: usize) -> i32 {
+    len - clock_len() - (n as i32 + 1 - k as i32) * sc(TRAY_W)
 }
 
 fn tray_icon_bounds(client: RECT, count: usize, slot: usize) -> RECT {
     let size = sc(16);
-    let left = tray_x(client.right, count, slot + 1) + (sc(TRAY_W) - size) / 2;
-    let top = client.bottom / 2 - size / 2;
-    RECT { left, top, right: left + size, bottom: top + size }
+    if vert() {
+        let left = client.right / 2 - size / 2;
+        let top = tray_pos(client.bottom, count, slot + 1) + (sc(TRAY_W) - size) / 2;
+        RECT { left, top, right: left + size, bottom: top + size }
+    } else {
+        let left = tray_pos(client.right, count, slot + 1) + (sc(TRAY_W) - size) / 2;
+        let top = client.bottom / 2 - size / 2;
+        RECT { left, top, right: left + size, bottom: top + size }
+    }
 }
 
 pub(super) unsafe fn tray_icon_rects(index: usize) -> Vec<(HWND, RECT)> {
@@ -230,7 +260,7 @@ unsafe fn choose(hwnd: HWND) {
             invalidate();
         }
     });
-    fly::move_to_bar(fly::Kind::Menu, b, at_top());
+    fly::move_to_bar(fly::Kind::Menu, b, eff_side());
 }
 
 /// The BTNS indices this bar shows, Start first.
@@ -247,18 +277,19 @@ unsafe fn shown(w: HWND) -> Vec<usize> {
     })
 }
 
-unsafe fn geometry(width: i32, n: i32) -> (i32, i32, i32) {
+unsafe fn geometry(len: i32, n: i32) -> (i32, i32, i32) {
     let tray = TAPPS.with_borrow(|t| t.len().min(8)) as i32 * sc(TRAY_W); // shortcut: room for 8 kept icons before they meet the buttons
-    let (x0, bw) = row(width, n, sc(4), sc(44), clock_w() + tray, i18n::style::align_left());
-    (x0, bw, n)
+    let (p0, bw) = row(len, n, sc(4), sc(44), clock_len() + tray, i18n::style::align_left());
+    (p0, bw, n)
 }
 
-unsafe fn slots(width: i32, list: &[usize]) -> Vec<(i32, i32)> {
+unsafe fn slots(len: i32, list: &[usize]) -> Vec<(i32, i32)> {
     let gap = sc(4);
-    if !crate::uncombine() {
-        let (x0, bw, _) = geometry(width, list.len() as i32);
-        return (0..list.len()).map(|slot| (x0 + slot as i32 * (bw + gap), bw)).collect();
+    if vert() || !crate::uncombine() {
+        let (p0, bw, _) = geometry(len, list.len() as i32);
+        return (0..list.len()).map(|slot| (p0 + slot as i32 * (bw + gap), bw)).collect();
     }
+    let width = len;
     let own = crate::opt(crate::Opt::OwnMonitor) != 0;
     let labeled: Vec<bool> = BTNS.with_borrow(|btns| {
         list.iter()
@@ -286,19 +317,21 @@ unsafe fn slots(width: i32, list: &[usize]) -> Vec<(i32, i32)> {
 }
 
 /// CLOCK, CHEV, TAPP + the icon's place on this bar, a button index (0 = Start) or NONE.
-unsafe fn hit(w: HWND, x: i32) -> i32 {
+unsafe fn hit(w: HWND, x: i32, y: i32) -> i32 {
     let mut r: RECT = zeroed();
     GetClientRect(w, &mut r);
-    if x >= r.right - clock_w() {
+    let (pos, len) = if vert() { (y, r.bottom) } else { (x, r.right) };
+    if pos >= len - clock_len() {
         return CLOCK;
     }
     let n_icons = icons(w).len();
-    if x >= tray_x(r.right, n_icons, 0) {
-        let k = ((x - tray_x(r.right, n_icons, 0)) / sc(TRAY_W).max(1)) as usize;
+    let t0 = tray_pos(len, n_icons, 0);
+    if pos >= t0 {
+        let k = ((pos - t0) / sc(TRAY_W).max(1)) as usize;
         return if k == 0 { CHEV } else { TAPP + k as i32 - 1 };
     }
     let list = shown(w);
-    slots(r.right, &list).iter().enumerate().find(|&(_, &(sx, sw))| x >= sx && x < sx + sw).map_or(NONE, |(idx, _)| list[idx] as i32)
+    slots(len, &list).iter().enumerate().find(|&(_, &(sp, sw))| pos >= sp && pos < sp + sw).map_or(NONE, |(idx, _)| list[idx] as i32)
 }
 
 unsafe fn paint(hwnd: HWND) {
@@ -314,23 +347,31 @@ unsafe fn paint(hwnd: HWND) {
     let [f_txt, f_small, _, f_bold] = bar_fonts();
     let of = SelectObject(dc, f_txt);
     fill(dc, cr, pal().bg, 0);
-    let edge = if at_top() { cr.bottom - 1 } else { 0 };
-    fill(dc, RECT { left: 0, top: edge, right: cr.right, bottom: edge + 1 }, pal().line, 0);
+    let side = eff_side();
+    let line_rect = match side {
+        i18n::style::Side::Top => RECT { left: 0, top: cr.bottom - 1, right: cr.right, bottom: cr.bottom },
+        i18n::style::Side::Bottom => RECT { left: 0, top: 0, right: cr.right, bottom: 1 },
+        i18n::style::Side::Left => RECT { left: cr.right - 1, top: 0, right: cr.right, bottom: cr.bottom },
+        i18n::style::Side::Right => RECT { left: 0, top: 0, right: 1, bottom: cr.bottom },
+    };
+    fill(dc, line_rect, pal().line, 0);
     let bg = background(bits, cr.right, cr.bottom);
 
-    let (top, bot) = (sc(4), cr.bottom - sc(4));
-    let mid = (top + bot) / 2;
+    let is_v = vert();
+    let len = if is_v { cr.bottom } else { cr.right };
+    let (c0, c1) = if is_v { (sc(4), cr.right - sc(4)) } else { (sc(4), cr.bottom - sc(4)) };
+    let mid = (c0 + c1) / 2;
     let hot = if HOT.get().0 == hwnd { HOT.get().1 } else { NONE };
     let fg = GetForegroundWindow();
     let list = shown(hwnd);
-    let slots = slots(cr.right, &list);
+    let slots = slots(len, &list);
     BTNS.with_borrow(|btns| {
         for (slot, &i) in list.iter().enumerate() {
             let Some(b) = btns.get(i) else { continue };
-            let (x, bw) = slots[slot];
-            let r = RECT { left: x, top, right: x + bw, bottom: bot };
+            let (p, bw) = slots[slot];
+            let r = if is_v { RECT { left: c0, top: p, right: c1, bottom: p + bw } } else { RECT { left: p, top: c0, right: p + bw, bottom: c1 } };
             let away = crate::opt(crate::Opt::OwnMonitor) != 0 && b.mon == 0;
-            let labeled = crate::uncombine() && i > 0 && !away && !b.wins.is_empty() && bw > sc(60);
+            let labeled = !is_v && crate::uncombine() && i > 0 && !away && !b.wins.is_empty() && bw > sc(60);
             let act = !away && b.wins.contains(&fg);
             let att = !act && FLASH.with_borrow(|f| b.wins.iter().any(|w| f.contains(w)));
             if att {
@@ -342,10 +383,11 @@ unsafe fn paint(hwnd: HWND) {
             } else if labeled {
                 fill(dc, r, mix(pal().bg, pal().text, 0.05), sc(8));
             }
+            let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
             if i == 0 {
-                let (t, g, cx) = (sc(8), sc(1).max(1), (r.left + r.right) / 2);
+                let (t, g) = (sc(8), sc(1).max(1));
                 for (dx, dy) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
-                    let (px, py) = (cx + if dx < 0 { -t - g } else { g }, mid + if dy < 0 { -t - g } else { g });
+                    let (px, py) = (cx + if dx < 0 { -t - g } else { g }, cy + if dy < 0 { -t - g } else { g });
                     fill(dc, RECT { left: px, top: py, right: px + t, bottom: py + t }, pal().accent, sc(3));
                 }
                 continue;
@@ -356,25 +398,32 @@ unsafe fn paint(hwnd: HWND) {
             };
             let ic = if ic.is_null() { b.wins.first().map_or(ic, |&w| icon_of(w)) } else { ic };
             if labeled {
-                let isz = icon_px().min(labeled_icon_cap()).min((bot - top - sc(8)).max(sc(12)));
-                let ix = x + sc(8);
+                let isz = icon_px().min(labeled_icon_cap()).min((c1 - c0 - sc(8)).max(sc(12)));
+                let ix = p + sc(8);
                 if !ic.is_null() {
                     DrawIconEx(dc, ix, mid - isz / 2 - sc(1), ic, isz, isz, 0, null_mut(), DI_NORMAL);
                 }
                 let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
                 let tc = if act || att { pal().text } else if min { mix(pal().dim, pal().text, 0.3) } else { mix(pal().text, pal().dim, 0.15) };
-                text(dc, &b.title, RECT { left: ix + isz + sc(6), top, right: x + bw - sc(8), bottom: bot - sc(2) }, tc, DT_LEFT);
+                text(dc, &b.title, RECT { left: ix + isz + sc(6), top: c0, right: p + bw - sc(8), bottom: c1 - sc(2) }, tc, DT_LEFT);
                 let pw = if act { sc(24) } else { sc(8) };
                 let col = if act || att { pal().accent } else if min { mix(pal().dim, pal().bg, 0.45) } else { pal().dim };
-                fill(dc, RECT { left: x + (bw - pw) / 2, top: bot - sc(4), right: x + (bw + pw) / 2, bottom: bot - sc(1) }, col, sc(3));
+                fill(dc, RECT { left: p + (bw - pw) / 2, top: c1 - sc(4), right: p + (bw + pw) / 2, bottom: c1 - sc(1) }, col, sc(3));
             } else {
-                let isz = icon_px().min(bw - sc(6));
+                let isz = icon_px().min(bw - sc(6)).min(c1 - c0 - sc(6));
                 if !ic.is_null() {
-                    DrawIconEx(dc, x + (bw - isz) / 2, mid - isz / 2 - sc(2), ic, isz, isz, 0, null_mut(), DI_NORMAL);
+                    let dy = if is_v { 0 } else { -sc(2) };
+                    DrawIconEx(dc, cx - isz / 2, cy - isz / 2 + dy, ic, isz, isz, 0, null_mut(), DI_NORMAL);
                 }
                 if !away && !b.wins.is_empty() {
                     let pw = if act { sc(18) } else { sc(6) };
-                    fill(dc, RECT { left: x + (bw - pw) / 2, top: bot - sc(4), right: x + (bw + pw) / 2, bottom: bot - sc(1) }, if act || att { pal().accent } else { pal().dim }, sc(3));
+                    let pill = if is_v {
+                        let (pl, pr) = if side == i18n::style::Side::Left { (c0 + sc(1), c0 + sc(4)) } else { (c1 - sc(4), c1 - sc(1)) };
+                        RECT { left: pl, top: cy - pw / 2, right: pr, bottom: cy + pw / 2 }
+                    } else {
+                        RECT { left: cx - pw / 2, top: c1 - sc(4), right: cx + pw / 2, bottom: c1 - sc(1) }
+                    };
+                    fill(dc, pill, if act || att { pal().accent } else { pal().dim }, sc(3));
                 }
             }
         }
@@ -382,13 +431,19 @@ unsafe fn paint(hwnd: HWND) {
 
     let kept = icons(hwnd);
     let cell = |k: usize| {
-        let left = tray_x(cr.right, kept.len(), k);
-        RECT { left, top, right: left + sc(TRAY_W), bottom: bot }
+        let start = tray_pos(len, kept.len(), k);
+        if is_v { RECT { left: c0, top: start, right: c1, bottom: start + sc(TRAY_W) } } else { RECT { left: start, top: c0, right: start + sc(TRAY_W), bottom: c1 } }
     };
     if hot == CHEV {
         fill(dc, cell(0), pal().hover, sc(8));
     }
-    text(dc, if at_top() { "⌄" } else { "⌃" }, cell(0), pal().dim, DT_CENTER);
+    let chev_glyph = match side {
+        i18n::style::Side::Top => "⌄",
+        i18n::style::Side::Bottom => "⌃",
+        i18n::style::Side::Left => "›",
+        i18n::style::Side::Right => "‹",
+    };
+    text(dc, chev_glyph, cell(0), pal().dim, DT_CENTER);
     TAPPS.with_borrow(|t| {
         for (k, &i) in kept.iter().enumerate() {
             let r = cell(k + 1);
@@ -401,15 +456,20 @@ unsafe fn paint(hwnd: HWND) {
         }
     });
 
-    let cb = RECT { left: cr.right - clock_w(), top, right: cr.right - sc(6), bottom: bot };
+    let cb = if is_v {
+        RECT { left: sc(2), top: cr.bottom - clock_len(), right: cr.right - sc(2), bottom: cr.bottom - sc(4) }
+    } else {
+        RECT { left: cr.right - clock_w(), top: c0, right: cr.right - sc(6), bottom: c1 }
+    };
     if hot == CLOCK {
         fill(dc, cb, pal().hover, sc(8));
     }
+    let cmid = if is_v { (cb.top + cb.bottom) / 2 } else { mid };
     let (tm, dt) = clock_texts();
     SelectObject(dc, f_bold);
-    text(dc, &tm, RECT { bottom: mid + sc(1), ..cb }, pal().text, DT_CENTER);
+    text(dc, &tm, RECT { bottom: cmid + sc(1), ..cb }, pal().text, DT_CENTER);
     SelectObject(dc, f_small);
-    text(dc, &dt, RECT { top: mid - sc(1), ..cb }, mix(pal().dim, pal().text, 0.35), DT_CENTER);
+    text(dc, &dt, RECT { top: cmid - sc(1), ..cb }, mix(pal().dim, pal().text, 0.35), DT_CENTER);
 
     present(hwnd, wdc, dc, bits, &bg, cr, alpha);
     SelectObject(dc, of);
@@ -424,7 +484,7 @@ unsafe fn panel(hwnd: HWND, kind: fly::Kind) {
     fly::toggle_click(kind);
     let mut b: RECT = zeroed();
     GetWindowRect(hwnd, &mut b);
-    fly::move_to_bar(kind, b, at_top());
+    fly::move_to_bar(kind, b, eff_side());
 }
 
 unsafe fn press_button(hwnd: HWND, i: i32, msg: u32) {
@@ -466,14 +526,14 @@ unsafe fn press_button(hwnd: HWND, i: i32, msg: u32) {
 }
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    let x = (lp & 0xffff) as i16 as i32;
+    let (x, y) = ((lp & 0xffff) as i16 as i32, ((lp >> 16) & 0xffff) as i16 as i32);
     match msg {
         WM_PAINT => paint(hwnd),
         WM_ERASEBKGND => return 1,
         WM_MOUSEMOVE => {
             let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
             TrackMouseEvent(&mut tme);
-            let now = (hwnd, hit(hwnd, x));
+            let now = (hwnd, hit(hwnd, x, y));
             if HOT.replace(now) != now {
                 InvalidateRect(hwnd, null(), 0);
             }
@@ -482,15 +542,15 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             HOT.set((null_mut(), NONE));
             InvalidateRect(hwnd, null(), 0);
         }
-        WM_LBUTTONUP | WM_RBUTTONUP if (TAPP..TAPP + 64).contains(&hit(hwnd, x)) => {
-            let k = (hit(hwnd, x) - TAPP) as usize;
+        WM_LBUTTONUP | WM_RBUTTONUP if (TAPP..TAPP + 64).contains(&hit(hwnd, x, y)) => {
+            let k = (hit(hwnd, x, y) - TAPP) as usize;
             if let Some(&i) = icons(hwnd).get(k) {
                 let t = TAPPS.with_borrow(|t| t.get(i).map(|x| (x.hwnd, x.uid, x.cb, x.ver)));
                 t.into_iter().for_each(|t| tray_click(t, msg == WM_LBUTTONUP));
             }
         }
         WM_LBUTTONDOWN | WM_MBUTTONDOWN => {
-            press_button(hwnd, hit(hwnd, x), msg);
+            press_button(hwnd, hit(hwnd, x, y), msg);
             InvalidateRect(hwnd, null(), 0);
         }
         _ => return DefWindowProcW(hwnd, msg, wp, lp),
@@ -504,11 +564,16 @@ mod tests {
 
     #[test]
     fn strip_at_the_monitors_edge() {
+        use i18n::style::Side::*;
         let m = [1920, -200, 3840, 880]; // right of the primary, higher up
-        assert_eq!(bar_rect(m, 40, false), [1920, 840, 3840, 880]);
-        assert_eq!(bar_rect(m, 40, true), [1920, -200, 3840, -160]);
-        assert_eq!(work(m, 40, false), [1920, -200, 3840, 840]);
-        assert_eq!(work(m, 0, true), m); // auto-hide reserves nothing
+        assert_eq!(bar_rect(m, 40, Bottom), [1920, 840, 3840, 880]);
+        assert_eq!(bar_rect(m, 40, Top), [1920, -200, 3840, -160]);
+        assert_eq!(bar_rect(m, 40, Left), [1920, -200, 1960, 880]);
+        assert_eq!(bar_rect(m, 40, Right), [3800, -200, 3840, 880]);
+        assert_eq!(work(m, 40, Bottom), [1920, -200, 3840, 840]);
+        assert_eq!(work(m, 40, Left), [1960, -200, 3840, 880]);
+        assert_eq!(work(m, 40, Right), [1920, -200, 3800, 880]);
+        assert_eq!(work(m, 0, Top), m); // auto-hide reserves nothing
     }
 
     #[test]
