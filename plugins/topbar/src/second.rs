@@ -397,6 +397,7 @@ unsafe fn paint(hwnd: HWND) {
                 None => b.icon,
             };
             let ic = if ic.is_null() { b.wins.first().map_or(ic, |&w| icon_of(w)) } else { ic };
+            let v_labeled = is_v && crate::uncombine() && i > 0 && !away && !b.wins.is_empty() && (c1 - c0) >= sc(90);
             if labeled {
                 let isz = icon_px().min(labeled_icon_cap()).min((c1 - c0 - sc(8)).max(sc(12)));
                 let ix = p + sc(8);
@@ -409,6 +410,19 @@ unsafe fn paint(hwnd: HWND) {
                 let pw = if act { sc(24) } else { sc(8) };
                 let col = if act || att { pal().accent } else if min { mix(pal().dim, pal().bg, 0.45) } else { pal().dim };
                 fill(dc, RECT { left: p + (bw - pw) / 2, top: c1 - sc(4), right: p + (bw + pw) / 2, bottom: c1 - sc(1) }, col, sc(3));
+            } else if v_labeled {
+                let isz = icon_px().min(sc(20)).min((bw - sc(8)).max(sc(12)));
+                let ix = c0 + sc(8);
+                if !ic.is_null() {
+                    DrawIconEx(dc, ix, cy - isz / 2, ic, isz, isz, 0, null_mut(), DI_NORMAL);
+                }
+                let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
+                let tc = if act || att { pal().text } else if min { mix(pal().dim, pal().text, 0.3) } else { mix(pal().text, pal().dim, 0.15) };
+                text(dc, &b.title, RECT { left: ix + isz + sc(8), top: p, right: c1 - sc(6), bottom: p + bw }, tc, DT_LEFT);
+                let pw = if act { sc(18) } else { sc(6) };
+                let (pl, pr) = if side == i18n::style::Side::Left { (sc(1), sc(4)) } else { (cr.right - sc(4), cr.right - sc(1)) };
+                let col = if act || att { pal().accent } else if min { mix(pal().dim, pal().bg, 0.45) } else { pal().dim };
+                fill(dc, RECT { left: pl, top: cy - pw / 2, right: pr, bottom: cy + pw / 2 }, col, sc(3));
             } else {
                 let isz = icon_px().min(bw - sc(6)).min(c1 - c0 - sc(6));
                 if !ic.is_null() {

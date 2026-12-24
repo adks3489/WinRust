@@ -373,7 +373,15 @@ fn icon_sc(v: i32) -> i32 {
     sc((v as f32 * i18n::style::icon_size() as f32 / 100.0).round() as i32).max(1)
 }
 fn bar_h() -> i32 {
-    let d = [-6, 0, 8][i18n::style::bar_size() as usize % 3]; // small / normal / large
+    let sz = i18n::style::bar_size();
+    if sz >= 32 {
+        return sc(sz as i32);
+    }
+    let idx = sz as usize % 3;
+    if vert() && uncombine() {
+        return sc(150 + [-20, 0, 30][idx]);
+    }
+    let d = [-6, 0, 8][idx]; // small / normal / large
     if vert() { sc(60 + d) } else { sc(BAR_H + d) }
 }
 /// The width of the right group: exactly what paint() draws at those offsets. A wider slot was a hole between the
@@ -3148,11 +3156,14 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
 
     paint_lead(dc, &l, hot, f_glyph, cell);
 
+    SelectObject(dc, f_txt);
+    let v_labels = uncombine() && (rgt - lft) >= sc(90);
     BTNS.with_borrow(|btns| {
         for (i, b) in btns.iter().take(PRIMARY_N.get()).enumerate() {
             let y = l.btn_pos(i as i32);
             let r = cell(y, l.bw);
             let mid = y + l.bw / 2;
+            let labeled = v_labels && i > 0 && !b.wins.is_empty();
             let act = b.wins.contains(&fg);
             let att = !act && FLASH.with_borrow(|f| b.wins.iter().any(|w| f.contains(w))); // flashing: lit until it is activated
             let (th, ta, tp) = (hv(i as i32, hot == i as i32), hv(2000 + i as i32, act), press_t(i as i32));
@@ -3179,9 +3190,20 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             let ic = if ic.is_null() { b.wins.first().map_or(ic, |&w| icon_of(w)) } else { ic }; // a pin whose icon failed to load (#91)
             // no pop-in: an icon is always drawn at the size it was loaded at (the 260 ms zoom read as "the icons
             // changed size when the app opened")
-            let isz = (icon_px().min(l.bw - sc(6)) as f32 * (1.0 - 0.10 * tp)) as i32;
-            if !ic.is_null() {
-                DrawIconEx(dc, cx - isz / 2, mid - isz / 2, ic, isz, isz, 0, null_mut(), DI_NORMAL);
+            if labeled {
+                let isz = (icon_px().min(sc(20)).min((l.bw - sc(8)).max(sc(12))) as f32 * (1.0 - 0.10 * tp)) as i32;
+                let ix = lft + sc(8);
+                if !ic.is_null() {
+                    DrawIconEx(dc, ix, mid - isz / 2, ic, isz, isz, 0, null_mut(), DI_NORMAL);
+                }
+                let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
+                let tc = if act || att { pal().text } else if min { mix(pal().dim, pal().text, 0.3) } else { mix(pal().text, pal().dim, 0.15) };
+                text(dc, &b.title, RECT { left: ix + isz + sc(8), top: y, right: rgt - sc(6), bottom: y + l.bw }, tc, DT_LEFT);
+            } else {
+                let isz = (icon_px().min(l.bw - sc(6)) as f32 * (1.0 - 0.10 * tp)) as i32;
+                if !ic.is_null() {
+                    DrawIconEx(dc, cx - isz / 2, mid - isz / 2, ic, isz, isz, 0, null_mut(), DI_NORMAL);
+                }
             }
             if !b.wins.is_empty() {
                 // the running-app pill stands on the edge facing the screen's border
